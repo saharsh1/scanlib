@@ -119,7 +119,10 @@ in the windows' units.
     the window's Fisher matrix (`sigma_eta`) or, where that matrix is
     singular, the fallback `SIGMA_DET_FALLBACK_MAS` = 10 mas (counted in
     `n_sigma_substituted`). A window reduced to one source delivers
-    nothing: it is *censored*, and still enters the joint fit.
+    nothing: it is *censored*, and still enters the joint fit. A window
+    counts as empty (order 0) only if it is flat to rounding: with noise,
+    a window that holds no source is reduced to one source (order 1), and
+    only a second source is a detection.
   - *teaching detections*, made in the scene tutorials and limitation
     notebooks as the truth plus one Gaussian draw of σ_η, where a window
     delivers one when σ_η is finite and ≤ 30 mas. This stand-in shows the
