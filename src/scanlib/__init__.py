@@ -10,7 +10,8 @@ units, the frame and the sign conventions in its docstring:
 
 - :mod:`scanlib.instrument`: the along-scan projection ``eta = dra*
   sin(psi) + ddec cos(psi)``, the :class:`~scanlib.instrument.Instrument`
-  (sample grid, line-spread function, trial positions, margins) with its
+  (sample grid, line-spread function, trial positions, margins, and the
+  background of a window in the per-window reduction) with its
   one operator ``design_columns``, and one window rendered through it
   without noise (``render_window``, and ``render_curve`` on a fine grid);
 - :mod:`scanlib.noise`: the noise sigma of each sample, read from a
@@ -72,7 +73,7 @@ package and the notebooks, in ``docs/conventions.md``.
 from __future__ import annotations
 
 #: The package version, the single source: pyproject reads it from here.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .instrument import (Instrument, project_al, gaussian_lsf,
                          gaussian_lsf_jacobian, render_window, render_curve)

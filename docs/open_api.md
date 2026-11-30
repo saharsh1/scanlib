@@ -27,7 +27,8 @@ The symbols are defined once in `docs/conventions.md`.
 
 Every routine that turns positions into samples takes the instrument `inst`,
 an `Instrument` (sample grid, line-spread function and its derivative,
-trial positions, LSF width, per-window margins), and nothing else describes
+trial positions, LSF width, per-window margins, and the background of a
+window in the per-window reduction), and nothing else describes
 the instrument. There is no default instance: a notebook or a script
 defines it once,
 
@@ -42,6 +43,27 @@ inst = Instrument.gaussian(fwhm_mas=100.0, pitch_mas=59.0, n_samples=18,
 and passes `inst` to every call. A different line-spread function is two
 callables handed to `Instrument` (see `gaussian_lsf` and
 `gaussian_lsf_jacobian` for the conventions they follow).
+
+The background of a window is an option of the instrument, off by default:
+
+```python
+from scanlib.instrument import TOY_MARGINS_BACKGROUND
+
+inst = Instrument.gaussian(fwhm_mas=100.0, pitch_mas=59.0, n_samples=18,
+                           margins=TOY_MARGINS_BACKGROUND, background="constant")
+```
+
+With `background="constant"` the per-window reduction fits one flat level
+of free sign per window with the fluxes (`reduction.background_level`,
+`reduction.sigma_background`, `diag["background"]`,
+`DetectionSet.background`). The margins belong to the setting they were
+calibrated with: `TOY_MARGINS` to `"none"`, `TOY_MARGINS_BACKGROUND` to
+`"constant"`, and the ladder refuses either on the other setting. It cannot
+check margins that the caller calibrated: calibrate them
+(`simulation.calibrate_margins`) on an instrument with the setting the
+windows are reduced with. The joint fit, the search and the thresholds have
+no level; the joint fit takes the windows minus
+`DetectionSet.background[:, None]`.
 
 ## Tiers
 
@@ -68,10 +90,10 @@ simulation.
 
 | module | tier | names | what it holds |
 |---|---|---|---|
-| `scanlib.instrument` | atom | `Instrument`, `TOY_MARGINS`, `TOY_MARGINS_SEED`, `TOY_MARGINS_N`, `project_al`, `gaussian_lsf`, `gaussian_lsf_jacobian`, `render_window`, `render_curve` | the along-scan projection; the instrument, its operator `design_columns` and its derivative `design_jacobian`, and the same LSF on another window's grid (`for_window`); the toy instrument's per-window margins; one window rendered without noise, on its samples and on a fine grid |
+| `scanlib.instrument` | atom | `Instrument`, `TOY_MARGINS`, `TOY_MARGINS_SEED`, `TOY_MARGINS_N`, `TOY_MARGINS_BACKGROUND`, `BACKGROUNDS`, `project_al`, `gaussian_lsf`, `gaussian_lsf_jacobian`, `render_window`, `render_curve` | the along-scan projection; the instrument, its operator `design_columns` and its derivative `design_jacobian`, and the same LSF on another window's grid (`for_window`); the toy instrument's per-window margins, without and with the constant background; one window rendered without noise, on its samples and on a fine grid |
 | `scanlib.noise` | atom | `sample_sigma`, `sigma_from_counts`, `NoiseModel`, `gaia_like`, `gaia_electrons` | the noise sigma of each sample, from a scalar, one value per window or one per sample; the counts-to-sigma recipe (shot, background and read noise) and its frozen setting; the Gaia-like setting of a source of magnitude G (its electrons per transit, nine CCD crossings, their background and read noise) |
 | `scanlib.scanlaw` | data | `PLEIADES`, `BETA60`, `load_scan_law`, `load_parallax_factor` | two public GOST scan laws over the DR4 span, shipped with the package with their READMEs: the scan angles, the epochs and the along-scan parallax factors |
-| `scanlib.reduction` | pipeline | `ACTIVE_FLUX_REL`, `profiled_chi2`, `fit_positions`, `sigma_eta`, `active_clusters`, `fit_k`, `default_margins`, `ladder_window`, `delivery_mask`, `SIGMA_DET_FALLBACK_MAS`, `DetectionSet`, `reduce_campaign` | the per-window reduction: the K-source fit from the starting configurations, the nested ladder on the instrument's margins, the delivery rule and the Fisher sigmas; the same reduction over a campaign of windows, into its detection set |
+| `scanlib.reduction` | pipeline | `ACTIVE_FLUX_REL`, `profiled_chi2`, `fit_positions`, `background_level`, `sigma_eta`, `sigma_background`, `active_clusters`, `fit_k`, `default_margins`, `ladder_window`, `delivery_mask`, `SIGMA_DET_FALLBACK_MAS`, `DetectionSet`, `reduce_campaign` | the per-window reduction: the K-source fit from the starting configurations, the nested ladder on the instrument's margins, the delivery rule and the Fisher sigmas; the optional constant background of a window (one level of free sign, fitted with the fluxes) and its error; the same reduction over a campaign of windows, into its detection set |
 | `scanlib.dynamics` | pipeline | `HUBER_DELTA`, `SELECT_RADIUS_MAS`, `wls`, `motion_design`, `to_reference_epoch`, `fit_motion`, `fit_mark_refit`, `fit_motion_robust`, `fit_detection_lsq`, `clean_detection_set` | the fits to the detection set: the position alone, the linear relative motion (and the parallax difference) by weighted least squares, with one refit or Huber weights, and the cleaning on the map |
 | `scanlib.simulation` | simulation | `PRIMARY_FLUX`, `K_MAX`, `MARGIN_PERCENTILE`, `CALIBRATION_WINDOWS`, `NULL_PAIR_SEPARATION_FWHM`, `NULL_PAIR_Q`, `simulate_window`, `random_zero_points`, `snr_from_peak_snr`, `rung_null_statistic`, `calibrate_margins`, `Scene`, `simulate_campaign`, `harvest_campaign`, `field_null_max` | the toy regime (the primary's flux, S/N as total flux over sigma, the bridge from a peak S/N); one noisy window; the zero points at a random sampling phase; the margins' calibration on each rung's null; the true sky of a simulation and its campaign over a scan law, rendered and reduced; the maximum of the search's candidate field in noise-only campaigns |
 | `scanlib.thresholds` | pipeline | `FALSE_RATE`, `MU_MAX_MAS_YR`, `FIELD_HALF_MAS`, `search_curvatures`, `lrt_threshold` | the search's threshold Lambda_c in closed form: the Lipschitz-Killing curvatures of the searched region in the candidate field's metric and the expected Euler characteristic (a high-threshold approximation; equal noise weights on every sample), from the instrument and the scan law alone |

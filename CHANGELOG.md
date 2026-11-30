@@ -6,6 +6,35 @@ a MINOR bump; fixes and additions behind the same surface are PATCH bumps.
 A change that moves a computed number re-blesses the baseline in its own
 commit and says what moved.
 
+## 0.2.0 — 2026-11-30
+
+An optional constant background in the per-window reduction. The default is
+off, and with the default no computed number moves: the reference cases and
+the baseline are unchanged.
+
+- **`Instrument(background="none" | "constant")`**, also in
+  `Instrument.gaussian`; `for_window` keeps it. With `"constant"` a window
+  is its point sources plus one flat level of free sign, one per window,
+  fitted with the fluxes in every fit of the ladder (`profiled_chi2`,
+  `fit_positions`, `fit_k`, `ladder_window`, `reduce_campaign`).
+- **The level and its error.** `reduction.background_level` and
+  `reduction.sigma_background`; `diag["background"]` of `ladder_window`;
+  `DetectionSet.background`, one level per window. With the term on,
+  `sigma_eta` counts the level as a fitted parameter.
+- **The ladder.** The solve on the trial positions sees the window minus a
+  first estimate of the level, so a constant added to a window moves the
+  fitted level by that constant and nothing else. The level counts as one
+  parameter. A window of no light has order 0 and still delivers its level.
+- **The margins.** `instrument.TOY_MARGINS_BACKGROUND`, the toy margins
+  calibrated with the term on (11.389, 10.942; the seed, the S/N and the
+  20 000 windows per rung of `TOY_MARGINS`). The ladder refuses the shipped
+  margins of the other setting. Margins that the caller calibrated must be
+  calibrated with the same setting.
+- **Not in this version.** The joint fit, the search and the thresholds
+  have no level: give the joint fit the windows minus
+  `DetectionSet.background`.
+- **Notebook.** Quickstart 1 has a block on the option (block 13).
+
 ## 0.1.0 — 2026-11-16
 
 The first public release.

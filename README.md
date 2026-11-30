@@ -15,7 +15,7 @@ conventions in its docstring:
 
 | | |
 |---|---|
-| `scanlib.instrument` | the along-scan projection η = Δα\* sin ψ + Δδ cos ψ; the `Instrument` (sample grid, line-spread function, trial positions, margins) with its one operator `design_columns`; one window rendered through it without noise (`render_window`, and `render_curve` on a fine grid) |
+| `scanlib.instrument` | the along-scan projection η = Δα\* sin ψ + Δδ cos ψ; the `Instrument` (sample grid, line-spread function, trial positions, margins, an optional constant background per window) with its one operator `design_columns`; one window rendered through it without noise (`render_window`, and `render_curve` on a fine grid) |
 | `scanlib.noise` | the noise sigma of each sample, from a scalar, one value per window or one per sample (`sample_sigma`), or from the signal by shot, background and read noise (`sigma_from_counts`, `NoiseModel`); the Gaia-like setting for a magnitude G (`gaia_like`) |
 | `scanlib.scanlaw` | two public GOST scan laws over the DR4 span, shipped with the package: the Pleiades centre (`PLEIADES`, 47 transits) and ecliptic latitude +60° (`BETA60`, 95 transits) (`load_scan_law`, `load_parallax_factor`) |
 | `scanlib.reduction` | the per-window reduction: how many sources one window holds and where, by the nested ladder on the instrument's margins (`ladder_window`, `fit_k`, `sigma_eta`, `delivery_mask`), and over a campaign of windows into its detection set (`reduce_campaign`, `DetectionSet`) |

@@ -20,6 +20,14 @@ adds its variance, ``sigma_total = sqrt(sigma^2 + sigma_extra^2)``, not its
 sigma. A bias is an offset of the mean, not a noise term: it is removed
 from the data, not added to sigma.
 
+TWO BACKGROUNDS. ``background`` here is a level that was REMOVED from the
+data: it is not in ``counts``, and its shot noise is added. The option
+``Instrument(background="constant")`` of the per-window reduction
+(:mod:`scanlib.reduction`) is a level that is still IN the data, fitted in
+each window. A level that is still in the samples is already inside
+``counts``: its shot noise is counted there, so do not also pass it as
+``background``.
+
 Assumptions: the Gaussian approximation to Poisson noise, valid for large
 counts; the signal clipped at zero, so that the variance stays positive on a
 noisy negative sample.

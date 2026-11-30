@@ -171,6 +171,17 @@ TOY_MARGINS = np.array([11.123287117782931, 10.766534123859318])
 TOY_MARGINS_SEED = 20260927
 #: The number of null windows per rung behind :data:`TOY_MARGINS`.
 TOY_MARGINS_N = (20000, 20000)
+#: The per-window margins of the same toy instrument with the constant
+#: background term on (``background="constant"``): the same null windows
+#: (the seed :data:`TOY_MARGINS_SEED`, :data:`TOY_MARGINS_N` windows per
+#: rung, peak S/N 50), each fit of the ladder with one level of free sign.
+#: A margin belongs to the model it was calibrated with: the ladder refuses
+#: these on an instrument with the term off, and :data:`TOY_MARGINS` on one
+#: with the term on.
+TOY_MARGINS_BACKGROUND = np.array([11.388819084851582, 10.94194936423006])
+#: The settings of ``Instrument.background``: ``"none"``, a window is its
+#: point sources; ``"constant"``, its point sources plus one flat level.
+BACKGROUNDS = ("none", "constant")
 
 
 @dataclass(frozen=True, eq=False)
@@ -212,6 +223,16 @@ class Instrument:
         ``None``. They are a property of the grid, the LSF and the atom
         grid, so they travel with the instrument; a per-window ladder on it
         holds at most ``len(margins) + 1`` sources. Stored read-only.
+    background : {"none", "constant"}, default "none"
+        The background of a window in the per-window reduction
+        (:mod:`scanlib.reduction`). ``"none"``: the window is its point
+        sources, ``m_n = sum_k f_k L(grid_n - eta_k)``. ``"constant"``: one
+        flat level ``b`` [flux per sample] is added to every sample of the
+        window, ``m_n = sum_k f_k L(grid_n - eta_k) + b``; ``b`` has a free
+        sign, one value per window, and it is fitted with the fluxes. The
+        margins depend on this setting: calibrate them with the setting the
+        windows are reduced with. :func:`render_window` and the joint fit
+        (:mod:`scanlib.joint`) do not use it.
 
     Attributes
     ----------
@@ -231,6 +252,7 @@ class Instrument:
     dlsf_deta: Callable[[np.ndarray], np.ndarray]
     resolution_mas: float
     margins: np.ndarray | None = None
+    background: str = "none"
     atoms: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -245,12 +267,16 @@ class Instrument:
                                  "positive values (Delta_1, Delta_2, ...)")
             margins.flags.writeable = False
             object.__setattr__(self, "margins", margins)
+        if self.background not in BACKGROUNDS:
+            raise ValueError(f"background must be one of {BACKGROUNDS}, not "
+                             f"{self.background!r}")
         atoms = self.design_columns(self.atom_eta_mas)
         atoms.flags.writeable = False
         object.__setattr__(self, "atoms", atoms)
 
     @classmethod
-    def gaussian(cls, fwhm_mas=100.0, pitch_mas=59.0, n_samples=18, margins=None):
+    def gaussian(cls, fwhm_mas=100.0, pitch_mas=59.0, n_samples=18, margins=None,
+                 background="none"):
         """A Gaussian LSF on a regular grid of samples.
 
         The samples sit at ``(n - (N - 1) / 2) pitch_mas``, symmetric about
@@ -272,7 +298,11 @@ class Instrument:
             The number of samples ``N``.
         margins : None or array, default None
             The instrument's per-window margins; :data:`TOY_MARGINS` for the
-            defaults.
+            defaults, :data:`TOY_MARGINS_BACKGROUND` for the defaults with
+            ``background="constant"``.
+        background : {"none", "constant"}, default "none"
+            The background of a window in the per-window reduction: none, or
+            one flat level per window (:class:`Instrument`).
 
         Returns
         -------
@@ -282,7 +312,8 @@ class Instrument:
         ------
         ValueError
             When ``fwhm_mas`` or ``pitch_mas`` is not positive and finite, or
-            ``n_samples`` is not an integer of at least 2.
+            ``n_samples`` is not an integer of at least 2, or ``background``
+            is not one of its two settings.
         """
         for name, value in (("fwhm_mas", fwhm_mas), ("pitch_mas", pitch_mas)):
             if not (np.isfinite(value) and value > 0.0):
@@ -300,7 +331,7 @@ class Instrument:
         return cls(sample_grid_mas=_sample_grid(n_samples, pitch_mas),
                    atom_eta_mas=np.arange(-530.0, 530.0 + 1e-9, pitch_mas / 8.0),
                    lsf=lsf, dlsf_deta=dlsf_deta, resolution_mas=fwhm_mas,
-                   margins=margins)
+                   margins=margins, background=background)
 
     def _apply(self, kernel, eta_mas, sample_grid_mas):
         eta = np.atleast_1d(np.asarray(eta_mas, dtype=float))
@@ -397,8 +428,8 @@ class Instrument:
         Returns
         -------
         Instrument
-            With this instrument's ``lsf``, ``dlsf_deta`` and
-            ``resolution_mas``, and no margins.
+            With this instrument's ``lsf``, ``dlsf_deta``,
+            ``resolution_mas`` and ``background``, and no margins.
 
         Raises
         ------
@@ -416,7 +447,8 @@ class Instrument:
         margin = self.resolution_mas if margin_mas is None else float(margin_mas)
         atoms = np.arange(grid.min() - margin, grid.max() + margin + 1e-9, step)
         return Instrument(sample_grid_mas=grid, atom_eta_mas=atoms, lsf=self.lsf,
-                          dlsf_deta=self.dlsf_deta, resolution_mas=self.resolution_mas)
+                          dlsf_deta=self.dlsf_deta, resolution_mas=self.resolution_mas,
+                          background=self.background)
 
 
 def render_window(eta_sources, fluxes, inst):

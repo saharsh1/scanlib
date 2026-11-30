@@ -49,6 +49,19 @@ in the windows' units.
 - **Flux**, per sample, in the windows' units; the notebooks give the
   primary 1000, so a sample centered on it holds about 550. **q**, the flux
   ratio companion / primary.
+- **b** (`background="constant"` on the instrument; off by default), the
+  constant background of a window in the per-window reduction: one flat
+  level, in flux per sample, added to every sample of the window, so that
+  sample k holds Σ f L(gₖ − η) + b. Its sign is free (positive: light
+  above the sources; negative: an offset that was subtracted too high);
+  the fluxes stay non-negative. One value per window, shared by the
+  window's sources and fitted with their fluxes (`red.background_level`,
+  its error `red.sigma_background`, `diag["background"]`,
+  `DetectionSet.background`). The margins belong to the setting they were
+  calibrated with (`TOY_MARGINS`, `TOY_MARGINS_BACKGROUND`). The joint fit
+  has no level: it takes the windows minus the fitted levels. This b is
+  not the `background` of the noise recipe (`noise.sigma_from_counts`),
+  which is a level already removed from the data and counted in σ only.
 - **σ** (`sigma_noise`), the noise per sample, Gaussian and known: a scalar
   for every sample, or one value per window or per sample. **S/N**, the
   primary's total flux over σ: S/N 100 means σ = 10 in the notebooks.

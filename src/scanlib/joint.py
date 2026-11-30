@@ -273,6 +273,32 @@ def _nnls(A, d, s):
     return nnls(A / s[:, None], d / s)
 
 
+def _weighted_mean(values, s):
+    """The mean over the samples (axis 0) of ``values``, weights ``1 / s^2``;
+    ``s`` ``None`` is the plain mean. A float for (N,) values, (K,) for
+    (N, K) values."""
+    if s is None:
+        return np.mean(values, axis=0)
+    weights = 1.0 / s ** 2                              # (N,)
+    return weights @ values / weights.sum()
+
+
+def _nnls_level(A, d, s):
+    """``argmin_{f >= 0, b} |(d - A f - b) / s|^2``: non-negative fluxes and
+    one constant level ``b`` of free sign.
+
+    At any fluxes the best level is ``b = <d - A f>``, ``<.>`` the mean over
+    the samples of :func:`_weighted_mean`. Put back into the problem it
+    leaves ``|((d - <d>) - (A - <A>) f) / s|^2``: the mean removed from the
+    data and from every column, which :func:`_nnls` solves for ``f``.
+    Returns ``(f, b, rnorm)``, the residual 2-norm of the (whitened)
+    problem with the level.
+    """
+    f, rnorm = _nnls(A - _weighted_mean(A, s)[None, :],           # [None, :]: one mean per column
+                     d - _weighted_mean(d, s), s)
+    return f, _weighted_mean(d - A @ f, s), rnorm
+
+
 def _fisher(G, sigma_noise, s):
     """The Fisher matrix ``G^T diag(1 / s^2) G`` of a model with Jacobian ``G``
     (rows the samples); ``G^T G / sigma^2`` for a scalar ``sigma_noise``, ``s``

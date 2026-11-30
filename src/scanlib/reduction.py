@@ -50,6 +50,28 @@ THE NOISE. ``sigma`` is a positive scalar, the same on every sample, or an
 samples and the design rows divided by sigma), chi^2 is dimensionless and
 ``D_K`` is the difference of the whitened chi^2; the fluxes stay in data
 units.
+
+THE BACKGROUND (``inst.background``). ``"none"``, the default: the model is
+the one above. ``"constant"``: one flat level ``b`` [flux per sample] is
+added to every sample of the window,
+
+    chi^2(eta_1..K) = min_{f >= 0, b} | d - A(eta) f - b 1 |^2,
+
+``b`` of free sign, one per window, shared by its sources. At fixed
+positions ``b`` is solved exactly: with ``<v>`` the mean over the samples
+(weights ``1 / sigma_n^2`` for a per-sample sigma), the fluxes are the NNLS
+solution of ``d - <d>`` on the columns ``A - <A>``, and ``b = <d - A f>``
+(:func:`background_level`). The level enters every ``K``-source fit of the
+ladder and its Fisher matrix (:func:`sigma_eta`, :func:`sigma_background`),
+and counts as one parameter. The solve on every trial position
+(:func:`active_clusters`) has no level: the ladder gives it the window
+minus a first estimate of the level, the level of a one-source fit started
+at the brightest sample. That estimate serves the starting configurations
+only. A constant added to a window then moves the fitted level by that
+constant and nothing else. A window whose solve puts no light has ``K = 0``
+and the level ``<d>``. The margins are calibrated with the same setting
+(the null windows need no level); the ladder refuses the shipped margins of
+the other setting (:func:`default_margins`).
 """
 from __future__ import annotations
 
@@ -58,7 +80,8 @@ from itertools import combinations_with_replacement
 
 import numpy as np
 
-from .joint import _fisher, _nnls, joint_covariance
+from .instrument import TOY_MARGINS, TOY_MARGINS_BACKGROUND
+from .joint import _fisher, _nnls, _nnls_level, _weighted_mean, joint_covariance
 from .noise import sample_sigma
 from .optimize import minimize_restarts
 
@@ -85,10 +108,29 @@ def _whitening(sigma, samples):
     return np.asarray(sample_sigma(sigma, np.asarray(samples, dtype=float))[0], dtype=float)
 
 
+def _profile(cols, samples, inst, s):
+    """The fluxes, the level and the chi^2 at fixed positions.
+
+    ``cols`` (N, K) the design columns, ``s`` the per-sample sigma or
+    ``None``. Without a background: the NNLS fluxes, a level of 0 and the
+    squared residual norm (:func:`scanlib.joint._nnls`). With the constant
+    background: the fluxes and the level of
+    :func:`scanlib.joint._nnls_level`. Returns ``(flux (K,), level, chi2)``.
+    """
+    if inst.background == "constant":
+        flux, level, rnorm = _nnls_level(cols, samples, s)
+        return flux, level, rnorm ** 2
+    flux, rnorm = _nnls(cols, samples, s)
+    return flux, 0.0, rnorm ** 2
+
+
 def profiled_chi2(eta_trial, samples, inst, sigma_noise=None):
     """The residual power at trial positions, the fluxes profiled by NNLS.
 
-    ``chi^2 = min_{f >= 0} | d - A(eta) f |^2``, ``A = inst.design_columns(eta)``.
+    ``chi^2 = min_{f >= 0} | d - A(eta) f |^2``, ``A = inst.design_columns(eta)``;
+    with ``inst.background == "constant"``,
+    ``chi^2 = min_{f >= 0, b} | d - A(eta) f - b |^2``, the level ``b`` of
+    free sign.
 
     Parameters
     ----------
@@ -108,7 +150,8 @@ def profiled_chi2(eta_trial, samples, inst, sigma_noise=None):
         In flux^2, or dimensionless with a per-sample ``sigma_noise``.
     """
     cols = inst.design_columns(np.atleast_1d(eta_trial))
-    return _nnls(cols, np.asarray(samples, dtype=float), _whitening(sigma_noise, samples))[1] ** 2
+    return _profile(cols, np.asarray(samples, dtype=float), inst,
+                    _whitening(sigma_noise, samples))[2]          # [2]: the chi^2
 
 
 def fit_positions(samples, eta_init, inst, sigma_noise=None):
@@ -137,7 +180,8 @@ def fit_positions(samples, eta_init, inst, sigma_noise=None):
     eta : array, shape (K,)
         The positions, in mas, sorted.
     flux : array, shape (K,)
-        The NNLS fluxes at those positions, flux per sample.
+        The NNLS fluxes at those positions, flux per sample. With a
+        background the level is :func:`background_level` of this fit.
     """
     eta_init = np.atleast_1d(np.asarray(eta_init, dtype=float))
     s = _whitening(sigma_noise, samples)
@@ -147,7 +191,52 @@ def fit_positions(samples, eta_init, inst, sigma_noise=None):
         bounds=[(eta_lo, eta_hi)] * eta_init.size,
         xatol=1e-4, maxiter_first=2000, maxiter_restart=8000)
     eta = np.sort(np.atleast_1d(res.x))
-    return eta, _nnls(inst.design_columns(eta), np.asarray(samples, dtype=float), s)[0]
+    flux = _profile(inst.design_columns(eta), np.asarray(samples, dtype=float), inst, s)[0]
+    return eta, flux                                    # [0] above: the fluxes of the fit
+
+
+def background_level(eta, flux, samples, inst, sigma_noise=None):
+    """The level of the constant background of a window, at given sources.
+
+    ``b = <d - A(eta) f>``: the mean over the samples of what the sources
+    leave, weights ``1 / sigma_n^2`` for a per-sample sigma. At the fluxes
+    of :func:`fit_positions` it is the least-squares level of the fit. The
+    sign is free: positive, light above the sources; negative, an offset
+    that was subtracted too high.
+
+    Parameters
+    ----------
+    eta : array, shape (K,)
+        The positions, in mas; empty for a window of no source.
+    flux : array, shape (K,)
+        The fluxes, flux per sample, one per position.
+    samples : array, shape (N,)
+        The window, flux per sample.
+    inst : Instrument
+        The instrument.
+    sigma_noise : None, float or array, shape (N,)
+        As :func:`profiled_chi2`.
+
+    Returns
+    -------
+    float
+        The level, flux per sample; 0.0 when ``inst.background`` is
+        ``"none"``.
+    """
+    if inst.background != "constant":
+        return 0.0
+    samples = np.asarray(samples, dtype=float)
+    eta = np.atleast_1d(np.asarray(eta, dtype=float))   # no source: columns (N, 0), nothing removed
+    left = samples - inst.design_columns(eta) @ np.atleast_1d(np.asarray(flux, dtype=float))
+    return float(_weighted_mean(left, _whitening(sigma_noise, samples)))
+
+
+def _jacobian(eta, flux, inst):
+    """The Jacobian of the window model, (N, 2K) or (N, 2K + 1): the K
+    position columns, the K flux columns and, with the constant background,
+    one column of ones for the level (the last column)."""
+    level = np.ones((inst.sample_grid_mas.size, int(inst.background == "constant")))   # (N, 1 or 0)
+    return np.hstack([inst.design_jacobian(eta) * flux[None, :], inst.design_columns(eta), level])
 
 
 def sigma_eta(eta, flux, inst, sigma_noise):
@@ -159,7 +248,9 @@ def sigma_eta(eta, flux, inst, sigma_noise):
     ``J^T diag(1/sigma_noise^2) J`` for a per-sample sigma, inverted by
     :func:`scanlib.joint.joint_covariance`: a degenerate model (by the
     condition number of its correlation matrix) or a source of zero flux
-    gives infinite sigmas.
+    gives infinite sigmas. With ``inst.background == "constant"`` the level
+    is a fitted parameter: ``J`` has one more column, of ones, and the
+    sigmas of the positions include what the level costs.
 
     Parameters
     ----------
@@ -191,8 +282,55 @@ def sigma_eta(eta, flux, inst, sigma_noise):
     s = np.asarray(sample_sigma(sigma_noise, np.zeros(inst.sample_grid_mas.size))[0], dtype=float)
     if eta.size == 0:
         return np.array([])
-    jac = np.hstack([inst.design_jacobian(eta) * flux[None, :], inst.design_columns(eta)])
-    return joint_covariance(_fisher(jac, sigma_noise, s), eta.size)[1]
+    return joint_covariance(_fisher(_jacobian(eta, flux, inst), sigma_noise, s), eta.size)[1]
+
+
+def sigma_background(eta, flux, inst, sigma_noise):
+    """The 1-sigma of the level of the constant background, from the inverse
+    Fisher matrix.
+
+    The Fisher matrix of :func:`sigma_eta` with the level's column of ones,
+    ``J = [inst.design_jacobian(eta) * f, inst.design_columns(eta), 1]``; the
+    sigma is the square root of the level's diagonal entry of its inverse.
+    With no source (``K = 0``) it is the error of the weighted mean of the
+    samples.
+
+    Parameters
+    ----------
+    eta : array, shape (K,)
+        The positions, in mas; empty for a window of no source.
+    flux : array, shape (K,)
+        The fluxes, flux per sample, one per position.
+    inst : Instrument
+        The instrument, with ``background="constant"``.
+    sigma_noise : float or array, shape (N,)
+        The noise sigma, flux per sample, positive and finite.
+
+    Returns
+    -------
+    float
+        The sigma of the level, flux per sample; ``inf`` for a degenerate
+        model (:func:`scanlib.joint.joint_covariance`).
+
+    Raises
+    ------
+    ValueError
+        If ``inst.background`` is ``"none"`` (the model has no level), if
+        ``flux`` is not one value per position, or ``sigma_noise`` is not
+        positive and finite.
+    """
+    if inst.background != "constant":
+        raise ValueError("the instrument has no background term (background='none'): "
+                         "the model has no level")
+    eta = np.atleast_1d(np.asarray(eta, dtype=float))
+    flux = np.atleast_1d(np.asarray(flux, dtype=float))
+    if flux.shape != eta.shape:
+        raise ValueError(f"one flux is required per position: {eta.size} positions, "
+                         f"{flux.size} fluxes")
+    s = np.asarray(sample_sigma(sigma_noise, np.zeros(inst.sample_grid_mas.size))[0], dtype=float)
+    cov = joint_covariance(_fisher(_jacobian(eta, flux, inst), sigma_noise, s), eta.size)[0]
+    # no covariance: a degenerate model; [-1, -1]: the level is the last parameter
+    return np.inf if cov is None else float(np.sqrt(max(cov[-1, -1], 0.0)))
 
 
 def _residual_power(eta, flux, samples, inst, sigma=None):
@@ -318,8 +456,10 @@ def _starting_positions(samples, k, clusters, previous, inst, sigma=None):
       flux ratio 0.2 end in a shallower minimum).
     - THE RESIDUAL START (``"r"``, ``k >= 2``). The ``(k - 1)`` fit's
       positions plus the trial position where a positive added source most
-      reduces its residual (:func:`_residual_scan`), at least one trial step
-      from every fitted position. It carries the SEPARATED sources, and it
+      reduces its residual (:func:`_residual_scan`; with the constant
+      background the window minus the ``(k - 1)`` fit's level is scanned, so
+      that the level is not taken for the added source), at least one trial
+      step from every fitted position. It carries the SEPARATED sources, and it
       makes the ladder NESTED: its profiled chi^2 is at most the ``(k - 1)``
       fit's (the previous fluxes with a zero added flux are feasible) and the
       polish never rises, so ``chi^2(k) <= chi^2(k - 1)`` and no rung
@@ -343,7 +483,8 @@ def _starting_positions(samples, k, clusters, previous, inst, sigma=None):
         if previous is None:
             raise ValueError("the residual start needs the (k - 1)-source fit")
         eta_prev = np.atleast_1d(np.asarray(previous[0], dtype=float))
-        scan = _residual_scan(samples, eta_prev, previous[1], inst, sigma)
+        level = background_level(eta_prev, previous[1], samples, inst, sigma)   # 0.0: no background
+        scan = _residual_scan(samples - level, eta_prev, previous[1], inst, sigma)
         pitch = _atom_pitch(inst) * (1.0 - 1e-9)
         admissible = ((atom >= lo) & (atom <= hi)
                       & (np.abs(atom[:, None] - eta_prev[None, :]) >= pitch).all(axis=1))
@@ -358,10 +499,26 @@ def _starting_positions(samples, k, clusters, previous, inst, sigma=None):
     return out
 
 
+def _first_level(samples, inst, sigma=None):
+    """The first estimate of the level [flux per sample], for the starts only.
+
+    The level of a one-source fit (source and level) started at the
+    brightest sample. The solve on every trial position has no level: it
+    would describe a level by false sources. The ladder gives that solve the
+    window minus this estimate. 0.0 without a background (a subtracted 0.0
+    changes no bit of the window).
+    """
+    if inst.background != "constant":
+        return 0.0
+    brightest = inst.sample_grid_mas[int(np.argmax(samples))]     # the brightest sample [mas]
+    eta, flux = fit_positions(samples, np.array([brightest]), inst, sigma)
+    return background_level(eta, flux, samples, inst, sigma)
+
+
 def _solve(samples, k, inst, previous, clusters, sigma=None):
     """The ``k``-source fit: ``(positions, fluxes, chi^2, number of starts)``."""
-    if clusters is None:
-        clusters = active_clusters(samples, inst, sigma)[1]
+    if clusters is None:                                # [1]: the clusters
+        clusters = active_clusters(samples - _first_level(samples, inst, sigma), inst, sigma)[1]
     if k >= 2 and previous is None:
         previous = _solve(samples, k - 1, inst, None, clusters, sigma)[:2]
     starts = _starting_positions(samples, k, clusters, previous, inst, sigma)
@@ -371,7 +528,8 @@ def _solve(samples, k, inst, previous, clusters, sigma=None):
     best, best_chi2 = None, np.inf
     for _label, pos in starts:
         eta, flux = fit_positions(samples, pos, inst, sigma)
-        chi2 = _residual_power(eta, flux, samples, inst, sigma)
+        level = background_level(eta, flux, samples, inst, sigma)     # 0.0 without a background
+        chi2 = _residual_power(eta, flux, samples - level, inst, sigma)
         if chi2 < best_chi2:
             best, best_chi2 = (eta, flux), chi2
     if best is None:
@@ -386,6 +544,9 @@ def fit_k(samples, k, inst, *, previous=None, sigma_noise=None):
     ``inst.eta_bounds``: every starting configuration (the cluster selections
     of :func:`active_clusters` and the residual start built on ``previous``)
     polished by :func:`fit_positions`, the lowest chi^2 kept. Uses no truth.
+    With ``inst.background == "constant"`` every fit holds the level, the
+    chi^2 is that of the sources plus the level, and the level of the
+    returned fit is :func:`background_level`.
 
     Parameters
     ----------
@@ -446,14 +607,24 @@ def default_margins(inst, k_max=None):
     ------
     ValueError
         If the instrument has no margins or fewer than ``k_max - 1``: they
-        are a property of the sample grid, the LSF and the trial positions,
-        and :func:`scanlib.simulation.calibrate_margins` computes them.
+        are a property of the sample grid, the LSF, the trial positions and
+        the background setting, and
+        :func:`scanlib.simulation.calibrate_margins` computes them. Also if
+        the margins are the shipped ones of the other background setting:
+        :data:`scanlib.instrument.TOY_MARGINS` with ``background="constant"``,
+        or :data:`scanlib.instrument.TOY_MARGINS_BACKGROUND` with
+        ``background="none"``. Margins that the caller calibrated are not
+        checked: calibrate them on an instrument with the same setting.
     """
     if inst.margins is None:
         raise ValueError("the instrument has no margins: calibrate them with "
                          "scanlib.simulation.calibrate_margins(rng, inst, snr) and "
                          "build the instrument with margins=...")
     n = inst.margins.size
+    other = TOY_MARGINS if inst.background == "constant" else TOY_MARGINS_BACKGROUND
+    if np.array_equal(inst.margins, other[:n]):         # the shipped margins of the OTHER setting
+        raise ValueError(f"the margins are the shipped ones of the other background setting, not "
+                         f"of {inst.background!r}: TOY_MARGINS_BACKGROUND is for 'constant' only")
     k_max = n + 1 if k_max is None else int(k_max)
     if k_max < 1:
         raise ValueError(f"k_max must be at least 1, not {k_max!r}")
@@ -471,18 +642,20 @@ def _ladder(samples, inst, sigma_noise, margins, k_max):
         raise ValueError(f"sigma_noise must be finite and positive, not {sigma_noise!r}")
     samples = np.asarray(samples, dtype=float)
     s = _whitening(sigma_noise, samples)
-    _x, clusters = active_clusters(samples, inst, s)
+    _x, clusters = active_clusters(samples - _first_level(samples, inst, s), inst, s)
     active = np.sort(np.concatenate(clusters)) if clusters else np.array([], int)
     chi2s, deltas, n_starts = [], [], []
     diag = dict(active_eta=inst.atom_eta_mas[active], chi2=np.array(chi2s),
-                delta_chi2=np.array(deltas), n_starts=np.array(n_starts, int))
+                delta_chi2=np.array(deltas), n_starts=np.array(n_starts, int),
+                background=background_level([], [], samples, inst, s))
     if not clusters:
         return np.array([]), np.array([]), 0, diag
+    n_level = int(inst.background == "constant")        # the level: one more parameter per fit
     eta, flux, chi2, n_s = _solve(samples, 1, inst, None, clusters, s)
     chi2s.append(chi2)
     n_starts.append(n_s)
     k = 1
-    while k < k_max and 2 * (k + 1) < samples.size:
+    while k < k_max and 2 * (k + 1) + n_level < samples.size:
         eta_n, flux_n, chi2_n, n_s = _solve(samples, k + 1, inst, (eta, flux), clusters, s)
         chi2s.append(chi2_n)
         n_starts.append(n_s)
@@ -494,7 +667,8 @@ def _ladder(samples, inst, sigma_noise, margins, k_max):
             break
         eta, flux, chi2, k = eta_n, flux_n, chi2_n, k + 1
     diag.update(chi2=np.array(chi2s), delta_chi2=np.array(deltas),
-                n_starts=np.array(n_starts, int))
+                n_starts=np.array(n_starts, int),
+                background=background_level(eta, flux, samples, inst, s))
     return np.atleast_1d(eta), np.atleast_1d(flux), k, diag
 
 
@@ -510,6 +684,12 @@ def ladder_window(samples, inst, sigma_noise, *, k_max=None):
     climbed, at ``k_max``, or before a ``2(K + 1) >= N`` parameter fit. A
     window whose solve puts no light returns ``K = 0``. Consumes no random
     numbers.
+
+    With ``inst.background == "constant"`` every fit holds one level of free
+    sign, the solve on the trial positions sees the window minus a first
+    estimate of the level, the level counts as a parameter (the ladder stops
+    before a ``2(K + 1) + 1 >= N`` parameter fit), and a window of ``K = 0``
+    still delivers its level, the mean of its samples.
 
     Parameters
     ----------
@@ -537,12 +717,14 @@ def ladder_window(samples, inst, sigma_noise, *, k_max=None):
         residual power of every fit made, ``K = 1, 2, ...`` (flux^2 for a
         scalar sigma, dimensionless for a per-sample one); ``delta_chi2``,
         ``D_K`` of every rung evaluated; ``n_starts``, the configurations
-        polished per fit.
+        polished per fit; ``background``, the level of the selected fit
+        [flux per sample], 0.0 when ``inst.background`` is ``"none"``.
 
     Raises
     ------
     ValueError
-        If the instrument lacks the margins (:func:`default_margins`), or
+        If the instrument lacks the margins or carries the shipped margins
+        of the other background setting (:func:`default_margins`), or
         ``sigma_noise`` is not positive and finite.
     """
     margins = default_margins(inst, k_max)
@@ -611,6 +793,12 @@ class DetectionSet:
     per window), ``windows`` the samples of every window when asked for
     (``None`` otherwise), and ``eta0`` the windows' zero points [mas]
     (``None`` for all 0).
+
+    ``background`` is the fitted level of every WINDOW [flux per sample],
+    shape (J,), in the order of the windows, when the instrument has
+    ``background="constant"`` (``None`` otherwise): a window that delivered
+    nothing has its level too. The joint fit has no level; give it the
+    windows minus these, ``windows - background[:, None]``.
     """
 
     psi: np.ndarray
@@ -628,6 +816,7 @@ class DetectionSet:
     sigma_noise: float | list
     windows: np.ndarray | None = None
     eta0: np.ndarray | None = None
+    background: np.ndarray | None = None
 
 
 def _zero_points(eta0, n):
@@ -669,7 +858,9 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
     detection) and the Fisher error :func:`sigma_eta` of each detection. A
     window of one source, or of no light, delivers nothing. The windows may
     be simulated or real; the function draws no random number and never
-    sees the truth.
+    sees the truth. With ``inst.background == "constant"`` each window is
+    reduced with its own level, and the levels are returned in
+    ``DetectionSet.background``.
 
     Parameters
     ----------
@@ -702,7 +893,8 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
     ------
     ValueError
         If the law, the windows and the zero points do not match, or the
-        instrument lacks the margins.
+        instrument lacks the margins or carries the shipped margins of the
+        other background setting.
     """
     margins = default_margins(inst, k_max)
     psi, tau, fpar = _unpack_law(law)
@@ -713,13 +905,16 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
     eta0 = _zero_points(eta0, n_windows)
     det_psi, det_eta, det_flux, det_sigma, det_window = [], [], [], [], []
     n_with_detection = n_single = 0
+    levels = np.zeros(n_windows) if inst.background == "constant" else None   # one level per window
     if not isinstance(sigma_noise, (list, tuple)) and np.ndim(sigma_noise) == 0:
         sig_w = [sigma_noise] * n_windows
     else:
         sig_w = list(sample_sigma(sigma_noise, list(windows))[0])
         sigma_noise = sig_w
     for j, (psi_j, samples) in enumerate(zip(psi, windows)):
-        eta, flux, k, _diag = ladder_window(samples, inst, sig_w[j], k_max=k_max)
+        eta, flux, k, diag = ladder_window(samples, inst, sig_w[j], k_max=k_max)
+        if levels is not None:
+            levels[j] = diag["background"]
         n_single += int(k == 1)
         keep = delivery_mask(eta) if eta0 is None else delivery_mask(eta, origin=-eta0[j])
         if not keep.any():
@@ -742,4 +937,4 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
         n_windows=n_windows, n_windows_with_detection=n_with_detection,
         n_censored_windows=n_windows - n_with_detection,
         n_single_source_windows=n_single, n_sigma_substituted=int((~finite).sum()),
-        margins=margins, sigma_noise=sigma_noise, eta0=eta0)
+        margins=margins, sigma_noise=sigma_noise, eta0=eta0, background=levels)
