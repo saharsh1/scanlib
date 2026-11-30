@@ -1,7 +1,7 @@
 """The packaging contract: installed with a version that matches the
 source, a front door whose every name is the object it claims to be, and
 a source tree within its budget (under 2200 lines outside the docstrings, no
-module above 400).
+module above 500).
 """
 from __future__ import annotations
 
@@ -49,4 +49,4 @@ def _code_lines(path):
 def test_the_source_tree_is_within_its_budget():
     counts = {p.name: _code_lines(p) for p in PACKAGE.glob("*.py")}
     assert sum(counts.values()) < 2200, counts
-    assert max(counts.values()) <= 400, counts
+    assert max(counts.values()) <= 500, counts

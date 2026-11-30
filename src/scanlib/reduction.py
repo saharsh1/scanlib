@@ -108,19 +108,19 @@ def _whitening(sigma, samples):
     return np.asarray(sample_sigma(sigma, np.asarray(samples, dtype=float))[0], dtype=float)
 
 
-def _profile(cols, samples, inst, s):
+def _profile(cols, samples, inst, sigma_per_sample):
     """The fluxes, the level and the chi^2 at fixed positions.
 
-    ``cols`` (N, K) the design columns, ``s`` the per-sample sigma or
-    ``None``. Without a background: the NNLS fluxes, a level of 0 and the
-    squared residual norm (:func:`scanlib.joint._nnls`). With the constant
-    background: the fluxes and the level of
+    ``cols`` (N, K) the design columns, ``sigma_per_sample`` the per-sample
+    sigma or ``None``. Without a background: the NNLS fluxes, a level of 0
+    and the squared residual norm (:func:`scanlib.joint._nnls`). With the
+    constant background: the fluxes and the level of
     :func:`scanlib.joint._nnls_level`. Returns ``(flux (K,), level, chi2)``.
     """
     if inst.background == "constant":
-        flux, level, rnorm = _nnls_level(cols, samples, s)
+        flux, level, rnorm = _nnls_level(cols, samples, sigma_per_sample)
         return flux, level, rnorm ** 2
-    flux, rnorm = _nnls(cols, samples, s)
+    flux, rnorm = _nnls(cols, samples, sigma_per_sample)
     return flux, 0.0, rnorm ** 2
 
 
@@ -150,8 +150,9 @@ def profiled_chi2(eta_trial, samples, inst, sigma_noise=None):
         In flux^2, or dimensionless with a per-sample ``sigma_noise``.
     """
     cols = inst.design_columns(np.atleast_1d(eta_trial))
-    return _profile(cols, np.asarray(samples, dtype=float), inst,
-                    _whitening(sigma_noise, samples))[2]          # [2]: the chi^2
+    _flux, _level, chi2 = _profile(cols, np.asarray(samples, dtype=float), inst,
+                                   _whitening(sigma_noise, samples))
+    return chi2
 
 
 def fit_positions(samples, eta_init, inst, sigma_noise=None):
@@ -183,16 +184,32 @@ def fit_positions(samples, eta_init, inst, sigma_noise=None):
         The NNLS fluxes at those positions, flux per sample. With a
         background the level is :func:`background_level` of this fit.
     """
+    sigma_per_sample = _whitening(sigma_noise, samples)
+    eta, flux, _chi2 = _polish(samples, eta_init, inst, sigma_per_sample)
+    return eta, flux
+
+
+def _polish(samples, eta_init, inst, sigma_per_sample):
+    """:func:`fit_positions` with the chi^2 of the polished fit.
+
+    ``sigma_per_sample`` is the result of :func:`_whitening`. Returns
+    ``(eta, flux, chi2)``: the sorted positions, the NNLS fluxes there and
+    the residual power of the fit with its level removed
+    (:func:`_residual_power`, :func:`background_level`), computed once. It
+    equals :func:`profiled_chi2` there up to round-off, not bit for bit.
+    """
     eta_init = np.atleast_1d(np.asarray(eta_init, dtype=float))
-    s = _whitening(sigma_noise, samples)
     eta_lo, eta_hi = inst.eta_bounds
     res, _n_restarts, _converged = minimize_restarts(
-        lambda e: profiled_chi2(e, samples, inst, s), eta_init,
+        lambda e: profiled_chi2(e, samples, inst, sigma_per_sample), eta_init,
         bounds=[(eta_lo, eta_hi)] * eta_init.size,
         xatol=1e-4, maxiter_first=2000, maxiter_restart=8000)
     eta = np.sort(np.atleast_1d(res.x))
-    flux = _profile(inst.design_columns(eta), np.asarray(samples, dtype=float), inst, s)[0]
-    return eta, flux                                    # [0] above: the fluxes of the fit
+    flux, _level, _profiled_chi2 = _profile(inst.design_columns(eta),
+                                            np.asarray(samples, dtype=float), inst, sigma_per_sample)
+    level = background_level(eta, flux, samples, inst, sigma_per_sample)   # 0.0 without a background
+    chi2 = _residual_power(eta, flux, samples - level, inst, sigma_per_sample)
+    return eta, flux, chi2
 
 
 def background_level(eta, flux, samples, inst, sigma_noise=None):
@@ -235,8 +252,27 @@ def _jacobian(eta, flux, inst):
     """The Jacobian of the window model, (N, 2K) or (N, 2K + 1): the K
     position columns, the K flux columns and, with the constant background,
     one column of ones for the level (the last column)."""
-    level = np.ones((inst.sample_grid_mas.size, int(inst.background == "constant")))   # (N, 1 or 0)
-    return np.hstack([inst.design_jacobian(eta) * flux[None, :], inst.design_columns(eta), level])
+    columns = [inst.design_jacobian(eta) * flux[None, :], inst.design_columns(eta)]
+    if inst.background == "constant":
+        columns.append(np.ones((inst.sample_grid_mas.size, 1)))   # the level: one column of ones
+    return np.hstack(columns)
+
+
+def _checked_model(eta, flux, inst, sigma_noise):
+    """The inputs of :func:`sigma_eta` and :func:`sigma_background`, checked.
+
+    Returns ``(eta (K,), flux (K,), sigma_per_sample (N,))`` as float arrays.
+    Raises ``ValueError`` if ``flux`` is not one value per position or
+    ``sigma_noise`` is not positive and finite.
+    """
+    eta = np.atleast_1d(np.asarray(eta, dtype=float))
+    flux = np.atleast_1d(np.asarray(flux, dtype=float))
+    if flux.shape != eta.shape:
+        raise ValueError(f"one flux is required per position: {eta.size} positions, "
+                         f"{flux.size} fluxes")
+    sigma_per_sample = np.asarray(
+        sample_sigma(sigma_noise, np.zeros(inst.sample_grid_mas.size))[0], dtype=float)
+    return eta, flux, sigma_per_sample
 
 
 def sigma_eta(eta, flux, inst, sigma_noise):
@@ -274,15 +310,12 @@ def sigma_eta(eta, flux, inst, sigma_noise):
         If ``flux`` is not one value per position, or ``sigma_noise`` is not
         positive and finite.
     """
-    eta = np.atleast_1d(eta)
-    flux = np.atleast_1d(flux)
-    if flux.shape != eta.shape:
-        raise ValueError(f"one flux is required per position: {eta.size} positions, "
-                         f"{flux.size} fluxes")
-    s = np.asarray(sample_sigma(sigma_noise, np.zeros(inst.sample_grid_mas.size))[0], dtype=float)
+    eta, flux, sigma_per_sample = _checked_model(eta, flux, inst, sigma_noise)
     if eta.size == 0:
         return np.array([])
-    return joint_covariance(_fisher(_jacobian(eta, flux, inst), sigma_noise, s), eta.size)[1]
+    fisher = _fisher(_jacobian(eta, flux, inst), sigma_noise, sigma_per_sample)
+    _covariance, sigmas = joint_covariance(fisher, eta.size)
+    return sigmas
 
 
 def sigma_background(eta, flux, inst, sigma_noise):
@@ -322,15 +355,12 @@ def sigma_background(eta, flux, inst, sigma_noise):
     if inst.background != "constant":
         raise ValueError("the instrument has no background term (background='none'): "
                          "the model has no level")
-    eta = np.atleast_1d(np.asarray(eta, dtype=float))
-    flux = np.atleast_1d(np.asarray(flux, dtype=float))
-    if flux.shape != eta.shape:
-        raise ValueError(f"one flux is required per position: {eta.size} positions, "
-                         f"{flux.size} fluxes")
-    s = np.asarray(sample_sigma(sigma_noise, np.zeros(inst.sample_grid_mas.size))[0], dtype=float)
-    cov = joint_covariance(_fisher(_jacobian(eta, flux, inst), sigma_noise, s), eta.size)[0]
-    # no covariance: a degenerate model; [-1, -1]: the level is the last parameter
-    return np.inf if cov is None else float(np.sqrt(max(cov[-1, -1], 0.0)))
+    eta, flux, sigma_per_sample = _checked_model(eta, flux, inst, sigma_noise)
+    fisher = _fisher(_jacobian(eta, flux, inst), sigma_noise, sigma_per_sample)
+    covariance, _sigmas = joint_covariance(fisher, eta.size)
+    if covariance is None:                              # a degenerate model
+        return np.inf
+    return float(np.sqrt(max(covariance[-1, -1], 0.0)))   # [-1, -1]: the level is the last parameter
 
 
 def _residual_power(eta, flux, samples, inst, sigma=None):
@@ -395,15 +425,15 @@ def active_clusters(samples, inst, sigma_noise=None):
                          f"{inst.sample_grid_mas.max():.1f} mas): use "
                          f"inst.for_window(inst.sample_grid_mas)")
     samples = np.asarray(samples, dtype=float)
-    x = _nnls(inst.atoms, samples, _whitening(sigma_noise, samples))[0]
+    x, _rnorm = _nnls(inst.atoms, samples, _whitening(sigma_noise, samples))
     peak = float(x.max()) if x.size else 0.0
     if not peak > 0.0:
         return x, []
-    act = np.flatnonzero(x > ACTIVE_FLUX_REL * peak)
+    active_positions = np.flatnonzero(x > ACTIVE_FLUX_REL * peak)   # indices into the trial positions
     eta = inst.atom_eta_mas
     link = _sample_pitch(inst) * (1.0 + 1e-9)
     clusters, run = [], []
-    for i in act:
+    for i in active_positions:
         if run and eta[i] - eta[run[-1]] > link:
             clusters.append(np.asarray(run))
             run = []
@@ -520,21 +550,22 @@ def _solve(samples, k, inst, previous, clusters, sigma=None):
     if clusters is None:                                # [1]: the clusters
         clusters = active_clusters(samples - _first_level(samples, inst, sigma), inst, sigma)[1]
     if k >= 2 and previous is None:
-        previous = _solve(samples, k - 1, inst, None, clusters, sigma)[:2]
+        eta_previous, flux_previous, _chi2, _n_starts = _solve(samples, k - 1, inst, None,
+                                                               clusters, sigma)
+        previous = (eta_previous, flux_previous)
     starts = _starting_positions(samples, k, clusters, previous, inst, sigma)
     if not starts:
         raise ValueError(f"no starting configuration for {k} sources: the "
                          f"solve has too few active trial positions")
     best, best_chi2 = None, np.inf
     for _label, pos in starts:
-        eta, flux = fit_positions(samples, pos, inst, sigma)
-        level = background_level(eta, flux, samples, inst, sigma)     # 0.0 without a background
-        chi2 = _residual_power(eta, flux, samples - level, inst, sigma)
+        eta, flux, chi2 = _polish(samples, pos, inst, sigma)
         if chi2 < best_chi2:
             best, best_chi2 = (eta, flux), chi2
     if best is None:
         raise ValueError("no start reached a finite chi^2")
-    return best[0], best[1], best_chi2, len(starts)
+    best_eta, best_flux = best
+    return best_eta, best_flux, best_chi2, len(starts)
 
 
 def fit_k(samples, k, inst, *, previous=None, sigma_noise=None):
@@ -580,8 +611,8 @@ def fit_k(samples, k, inst, *, previous=None, sigma_noise=None):
     if k < 1:
         raise ValueError(f"k must be a positive number of sources, not {k!r}")
     samples = np.asarray(samples, dtype=float)
-    s = _whitening(sigma_noise, samples)
-    eta, flux, chi2, _n = _solve(samples, k, inst, previous, None, s)
+    sigma_per_sample = _whitening(sigma_noise, samples)
+    eta, flux, chi2, _n_starts = _solve(samples, k, inst, previous, None, sigma_per_sample)
     return eta, flux, chi2
 
 
@@ -641,34 +672,36 @@ def _ladder(samples, inst, sigma_noise, margins, k_max):
                                and not (np.isfinite(sigma_noise) and sigma_noise > 0.0)):
         raise ValueError(f"sigma_noise must be finite and positive, not {sigma_noise!r}")
     samples = np.asarray(samples, dtype=float)
-    s = _whitening(sigma_noise, samples)
-    _x, clusters = active_clusters(samples - _first_level(samples, inst, s), inst, s)
+    sigma_per_sample = _whitening(sigma_noise, samples)
+    first_level = _first_level(samples, inst, sigma_per_sample)
+    _x, clusters = active_clusters(samples - first_level, inst, sigma_per_sample)
     active = np.sort(np.concatenate(clusters)) if clusters else np.array([], int)
     chi2s, deltas, n_starts = [], [], []
     diag = dict(active_eta=inst.atom_eta_mas[active], chi2=np.array(chi2s),
                 delta_chi2=np.array(deltas), n_starts=np.array(n_starts, int),
-                background=background_level([], [], samples, inst, s))
+                background=background_level([], [], samples, inst, sigma_per_sample))
     if not clusters:
         return np.array([]), np.array([]), 0, diag
     n_level = int(inst.background == "constant")        # the level: one more parameter per fit
-    eta, flux, chi2, n_s = _solve(samples, 1, inst, None, clusters, s)
+    eta, flux, chi2, number_of_starts = _solve(samples, 1, inst, None, clusters, sigma_per_sample)
     chi2s.append(chi2)
-    n_starts.append(n_s)
+    n_starts.append(number_of_starts)
     k = 1
     while k < k_max and 2 * (k + 1) + n_level < samples.size:
-        eta_n, flux_n, chi2_n, n_s = _solve(samples, k + 1, inst, (eta, flux), clusters, s)
-        chi2s.append(chi2_n)
-        n_starts.append(n_s)
-        if s is not None:
-            deltas.append(chi2 - chi2_n)
+        eta_next, flux_next, chi2_next, number_of_starts = _solve(
+            samples, k + 1, inst, (eta, flux), clusters, sigma_per_sample)
+        chi2s.append(chi2_next)
+        n_starts.append(number_of_starts)
+        if sigma_per_sample is not None:
+            deltas.append(chi2 - chi2_next)
         else:
-            deltas.append((chi2 - chi2_n) / sigma_noise ** 2)
+            deltas.append((chi2 - chi2_next) / sigma_noise ** 2)
         if not deltas[-1] > margins[k - 1]:
             break
-        eta, flux, chi2, k = eta_n, flux_n, chi2_n, k + 1
+        eta, flux, chi2, k = eta_next, flux_next, chi2_next, k + 1
     diag.update(chi2=np.array(chi2s), delta_chi2=np.array(deltas),
                 n_starts=np.array(n_starts, int),
-                background=background_level(eta, flux, samples, inst, s))
+                background=background_level(eta, flux, samples, inst, sigma_per_sample))
     return np.atleast_1d(eta), np.atleast_1d(flux), k, diag
 
 
@@ -757,9 +790,6 @@ def delivery_mask(eta, origin=0.0):
         mask[:] = True
         mask[int(np.argmin(np.abs(eta - origin)))] = False
     return mask
-
-
-# --- the margins -----------------------------------------------------------------
 
 
 # --- a campaign of windows -----------------------------------------------------
@@ -896,6 +926,7 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
         instrument lacks the margins or carries the shipped margins of the
         other background setting.
     """
+    # step 1, the checks: margins, one scan angle and one zero point per window
     margins = default_margins(inst, k_max)
     psi, tau, fpar = _unpack_law(law)
     n_windows = psi.size
@@ -903,38 +934,56 @@ def reduce_campaign(law, windows, inst, sigma_noise, *, k_max, eta0=None):
         raise ValueError(f"one scan angle is required per window: {n_windows} angles, "
                          f"{len(windows)} windows")
     eta0 = _zero_points(eta0, n_windows)
-    det_psi, det_eta, det_flux, det_sigma, det_window = [], [], [], [], []
-    n_with_detection = n_single = 0
-    levels = np.zeros(n_windows) if inst.background == "constant" else None   # one level per window
+    # step 2, the noise of each window: a scalar for all, or what sample_sigma reads
     if not isinstance(sigma_noise, (list, tuple)) and np.ndim(sigma_noise) == 0:
-        sig_w = [sigma_noise] * n_windows
+        sigma_of_window = [sigma_noise] * n_windows
     else:
-        sig_w = list(sample_sigma(sigma_noise, list(windows))[0])
-        sigma_noise = sig_w
+        sigma_of_window = list(sample_sigma(sigma_noise, list(windows))[0])
+        sigma_noise = sigma_of_window
+    # step 3, the windows, one by one
+    delivered = _reduce_windows(psi, windows, inst, sigma_of_window, k_max, eta0)
+    # step 4, the packing
+    det_sigma = np.asarray(delivered["sigma"])
+    finite = np.isfinite(det_sigma)
+    det_sigma = np.where(finite, det_sigma, SIGMA_DET_FALLBACK_MAS)
+    det_window = np.asarray(delivered["window"], dtype=int)   # the window of each detection
+    n_with_detection = delivered["n_with_detection"]
+    return DetectionSet(
+        psi=np.asarray(delivered["psi"]), tau=None if tau is None else tau[det_window],
+        eta=np.asarray(delivered["eta"]), sigma=det_sigma, flux=np.asarray(delivered["flux"]),
+        fpar=None if fpar is None else fpar[det_window],
+        n_windows=n_windows, n_windows_with_detection=n_with_detection,
+        n_censored_windows=n_windows - n_with_detection,
+        n_single_source_windows=delivered["n_single"], n_sigma_substituted=int((~finite).sum()),
+        margins=margins, sigma_noise=sigma_noise, eta0=eta0, background=delivered["levels"])
+
+
+def _reduce_windows(psi, windows, inst, sigma_of_window, k_max, eta0):
+    """Reduce every window and collect what it delivers.
+
+    Returns a dict: the lists ``psi``, ``eta`` (on the sky, with ``eta0``
+    added), ``flux``, ``sigma`` (the Fisher sigma, in the window's frame)
+    and ``window`` (the window's index), one entry per detection; the
+    counts ``n_with_detection`` and ``n_single``; ``levels``, one level per
+    window, or ``None`` without a background.
+    """
+    delivered = dict(psi=[], eta=[], flux=[], sigma=[], window=[])
+    n_with_detection = n_single = 0
+    levels = np.zeros(len(psi)) if inst.background == "constant" else None   # one level per window
     for j, (psi_j, samples) in enumerate(zip(psi, windows)):
-        eta, flux, k, diag = ladder_window(samples, inst, sig_w[j], k_max=k_max)
+        eta, flux, k, diag = ladder_window(samples, inst, sigma_of_window[j], k_max=k_max)
         if levels is not None:
             levels[j] = diag["background"]
         n_single += int(k == 1)
         keep = delivery_mask(eta) if eta0 is None else delivery_mask(eta, origin=-eta0[j])
         if not keep.any():
             continue                                    # one source, or no light
-        sig = sigma_eta(eta, flux, inst, sig_w[j])      # in the window's frame
+        sig = sigma_eta(eta, flux, inst, sigma_of_window[j])      # in the window's frame
         n_with_detection += 1
-        det_psi.extend([psi_j] * int(keep.sum()))
-        det_window.extend([j] * int(keep.sum()))
-        det_eta.extend((eta[keep] if eta0 is None else eta[keep] + eta0[j]).tolist())
-        det_flux.extend(flux[keep].tolist())
-        det_sigma.extend(sig[keep].tolist())
-    det_sigma = np.asarray(det_sigma)
-    finite = np.isfinite(det_sigma)
-    det_sigma = np.where(finite, det_sigma, SIGMA_DET_FALLBACK_MAS)
-    det_window = np.asarray(det_window, dtype=int)
-    return DetectionSet(
-        psi=np.asarray(det_psi), tau=None if tau is None else tau[det_window],
-        eta=np.asarray(det_eta), sigma=det_sigma, flux=np.asarray(det_flux),
-        fpar=None if fpar is None else fpar[det_window],
-        n_windows=n_windows, n_windows_with_detection=n_with_detection,
-        n_censored_windows=n_windows - n_with_detection,
-        n_single_source_windows=n_single, n_sigma_substituted=int((~finite).sum()),
-        margins=margins, sigma_noise=sigma_noise, eta0=eta0, background=levels)
+        delivered["psi"].extend([psi_j] * int(keep.sum()))
+        delivered["window"].extend([j] * int(keep.sum()))
+        delivered["eta"].extend((eta[keep] if eta0 is None else eta[keep] + eta0[j]).tolist())
+        delivered["flux"].extend(flux[keep].tolist())
+        delivered["sigma"].extend(sig[keep].tolist())
+    delivered.update(n_with_detection=n_with_detection, n_single=n_single, levels=levels)
+    return delivered
