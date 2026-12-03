@@ -24,6 +24,7 @@ conventions in its docstring:
 | `scanlib.dynamics` | the fits to a campaign's detection set: the position (`fit_detection_lsq`), the relative motion and the parallax difference (`fit_motion`, `fit_mark_refit`, `fit_motion_robust`), and the cleaning (`clean_detection_set`: the map detects, a circle selects, the sinogram fit refines) |
 | `scanlib.simulation` | everything that knows the truth or draws random numbers, which the method never imports: one noisy window (`simulate_window`), the zero points at a random sampling phase (`random_zero_points`), the toy regime (`PRIMARY_FLUX`, `snr_from_peak_snr`), the margins' calibration (`calibrate_margins`), a campaign of a `Scene` over a scan law (`simulate_campaign`, `harvest_campaign`), and the search's simulated null (`field_null_max`) |
 | `scanlib.backprojection` | the back-projection map of the detections, each detection's sky line as a unit-area Gaussian ridge, summed, and its peak (`backprojection_map`, `map_peak`) |
+| `scanlib.inversion` | the same inversion by a fit on a sky grid under a constraint, for the blurred or the sharp sky (`constrained_inversion`, `sky_operator`) |
 | `scanlib.radon` | the two images of the windows themselves: the inverse Radon transform and faststack (Harrison 2011) (`filtered_backprojection`, `faststack`) |
 | `scanlib.joint` | the window-level Gaussian log-likelihood with the fluxes profiled by non-negative least squares, and its maximization over the companions' positions and motions with the Fisher covariance (`loglike_windows`, `fit_joint`, static with `tau=None` or moving) |
 
@@ -32,7 +33,7 @@ From the detections to the joint fit there are two routes, one for a pair
 (`map_ladder`); `docs/routes.md` sets them side by side, step by step.
 
 The modules come in tiers (`docs/open_api.md`). The **atoms**
-(`instrument`, `noise`, `backprojection`, `radon`, `joint`) each implement
+(`instrument`, `noise`, `backprojection`, `radon`, `inversion`, `joint`) each implement
 one algorithm and know nothing of the paper's choices. The **pipeline**
 (`reduction`, `dynamics`, `thresholds`, `search`) combines them as the paper
 does; no atom imports it. `scanlaw` is data, and `simulation` holds
@@ -86,6 +87,7 @@ they share with the package is defined once in `docs/conventions.md`. These note
 | `notebooks/quickstart/2_binary_backprojected_seed.ipynb` | a moving companion: the lines on the sky and their map, the pool of lines about the map's peak, the seed refined by the sinogram fit and the test against its track, the map refocused (Eq. 17), and the joint fit of all windows with its errors |
 | `notebooks/quickstart/3_triple_ladder.ipynb` | the scene of the paper's Figure 4 (a companion inside one FWHM moving 8 mas/yr, and a neighbour): Λ_c, the search rung by rung (propose, score, test, assign) and in one call, the measurement, a catalogue prior, the companions relative to the primary, the checks, then the truth |
 | `notebooks/scene/00_three_images_and_fit.ipynb` | one scene, forty windows, the three images and the joint fit |
+| `notebooks/scene/04_inversion_by_fit.ipynb` | the inverse Radon transform by a fit under a constraint: the equations, the two targets (blurred and sharp), the pair on a scan law with a gap, three images side by side |
 | `notebooks/scene/01_inverse_radon.ipynb` | the inverse Radon transform step by step: the projection-slice theorem, the ramp filter, the half-turn weights, the image against the theory, and three ways the premise fails |
 | `notebooks/scene/02_faststack.ipynb` | faststack step by step: the footprints, the plain mean, Harrison's four equations for one pixel, α, the sampling phase, and three ways the picture breaks |
 | `notebooks/scene/03_triangulation_map.ipynb` | the triangulation map step by step: a detection as a line and a ridge, why unit area, the map built up, reading it with `map_peak`, and three ways it is ambiguous |
@@ -120,6 +122,7 @@ eta = scene_positions_al(theta_true, psi, tau)                   # where each so
 rng = np.random.default_rng(0)
 windows = np.array([simulate_window(e, flux, inst, rng, 10.0) for e in eta])   # noise sigma 10
 image, axis = filtered_backprojection(psi, windows, inst)        # the inverse Radon transform
+fitted, axis = constrained_inversion(psi, windows, inst, 10.0)   # the same, by a fit under a constraint (no arms at a gap)
 stack, variance, n_used, axis = faststack(psi, windows, inst)    # the robust stack
 fit = fit_joint(windows, psi, [125.0, 75.0, 0.0, 0.0], inst, 10.0, tau=tau)   # the measurement
 print(fit["theta"], fit["sigma_theta"], fit["loglike"])

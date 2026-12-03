@@ -100,6 +100,7 @@ simulation.
 | `scanlib.search` | pipeline | `GATE_MIN_DETECTIONS`, `MAP_STEP_MAS`, `ASSIGN_FLOOR_MAS`, `MapLadder`, `next_peak`, `lambda_rung`, `map_ladder`, `describe` | the search: candidates proposed by the map of the unassigned detections, scored by the joint fit, Lambda = 2 Delta ln L, accepted above Lambda_c |
 | `scanlib.backprojection` | atom | `backprojection_map`, `map_peak`, `peak_consistency` | the back-projection map of the detections and its peak |
 | `scanlib.radon` | atom | `ramp_filter`, `direction_weights`, `filtered_backprojection`, `faststack` | the two images of the windows: the inverse Radon transform and faststack (Harrison 2011) |
+| `scanlib.inversion` | atom | `TARGETS`, `PRIORS`, `TV_MAX_STEPS`, `TV_CHECK_STEPS`, `TV_TOL_IMAGE`, `TV_TOL_CHI2`, `InversionNotConverged`, `sky_operator`, `constrained_inversion` | the inverse Radon transform by a fit on a sky grid under a constraint (no negative light, or the flattest image at chi^2 = N): one function, two targets, the blurred sky (the target of `filtered_backprojection`) and the sharp sky (the LSF removed); a picture, nothing is measured on it |
 | `scanlib.joint` | atom | `scene_positions_al`, `stacked_design`, `loglike_windows`, `loglike_profiled`, `joint_fisher`, `joint_covariance`, `polar_elements`, `fit_joint` | the window-level Gaussian log-likelihood with the fluxes profiled, its Fisher matrix, and the joint fit, static (`tau=None`) or moving |
 | `scanlib.optimize` | atom | `minimize_restarts` | Nelder-Mead restarted until a restart stops helping |
 

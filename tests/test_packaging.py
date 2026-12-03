@@ -23,7 +23,7 @@ def test_version_matches_the_installed_metadata():
 
 
 def test_every_front_door_name_is_the_module_object():
-    homes = {"instrument", "noise", "scanlaw", "simulation", "backprojection", "radon", "joint", "optimize"}
+    homes = {"instrument", "noise", "scanlaw", "simulation", "backprojection", "radon", "inversion", "joint", "optimize"}
     for name in scanlib.__all__:
         obj = getattr(scanlib, name)
         module = obj.__module__.split(".")[-1]
@@ -48,5 +48,5 @@ def _code_lines(path):
 
 def test_the_source_tree_is_within_its_budget():
     counts = {p.name: _code_lines(p) for p in PACKAGE.glob("*.py")}
-    assert sum(counts.values()) < 2200, counts
+    assert sum(counts.values()) < 2400, counts
     assert max(counts.values()) <= 500, counts

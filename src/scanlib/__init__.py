@@ -28,6 +28,10 @@ units, the frame and the sign conventions in its docstring:
 - :mod:`scanlib.radon`: the two images of the windows themselves, the
   inverse Radon transform and faststack (``filtered_backprojection``,
   ``faststack``);
+- :mod:`scanlib.inversion`: the same inversion by a fit on a sky grid under
+  a constraint (no negative light, or the flattest image at chi^2 = N), for
+  the sky as the instrument blurs it or with the blur removed, which does
+  not leave arms where the scan law has a gap (``constrained_inversion``);
 - :mod:`scanlib.joint`: the window-level Gaussian log-likelihood with the
   fluxes profiled by non-negative least squares, and its maximization over
   the companions' positions and motions with the Fisher covariance
@@ -40,6 +44,7 @@ THE WALK, one line per step::
     windows = [simulate_window(e, flux, inst, rng, sigma) for e in eta]
     sky, axis, extent = backprojection_map(det_psi, det_eta, det_sigma)
     image, axis = filtered_backprojection(psi, windows, inst)
+    fitted, axis = constrained_inversion(psi, windows, inst, sigma)
     stack, var, n, axis = faststack(psi, windows, inst)
     fit = fit_joint(windows, psi, theta0, inst, sigma, tau=tau)
 
@@ -73,7 +78,7 @@ package and the notebooks, in ``docs/conventions.md``.
 from __future__ import annotations
 
 #: The package version, the single source: pyproject reads it from here.
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .instrument import (Instrument, project_al, gaussian_lsf,
                          gaussian_lsf_jacobian, render_window, render_curve)
@@ -82,6 +87,7 @@ from .scanlaw import load_scan_law, load_parallax_factor
 from .simulation import simulate_window, random_zero_points, snr_from_peak_snr
 from .backprojection import backprojection_map, map_peak
 from .radon import direction_weights, filtered_backprojection, faststack
+from .inversion import constrained_inversion, sky_operator, InversionNotConverged
 from .joint import (scene_positions_al, stacked_design,
                     loglike_windows, loglike_profiled, joint_fisher,
                     fit_joint)
@@ -94,6 +100,7 @@ __all__ = [
     "load_scan_law", "load_parallax_factor",
     "backprojection_map", "map_peak",
     "direction_weights", "filtered_backprojection", "faststack",
+    "constrained_inversion", "sky_operator", "InversionNotConverged",
     "scene_positions_al", "stacked_design",
     "loglike_windows", "loglike_profiled", "joint_fisher",
     "fit_joint",

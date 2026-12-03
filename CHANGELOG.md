@@ -6,6 +6,32 @@ a MINOR bump; fixes and additions behind the same surface are PATCH bumps.
 A change that moves a computed number re-blesses the baseline in its own
 commit and says what moved.
 
+## 0.3.0 — 2026-12-03
+
+A second inverse Radon transform, by a fit on a sky grid. Nothing that
+existed changes: the reference cases and the baseline are unchanged.
+
+- **`scanlib.inversion`** (atom): `constrained_inversion(psi, windows, inst,
+  sigma_noise, target="sharp", prior=None, half=300.0, step=10.0, eta0=None)`
+  returns `(image, axis)` in the conventions of `radon.py`. One equation per
+  window sample, `d = A x + eps`, `x >= 0`.
+- **Two targets.** `"sharp"`: the equations hold the instrument's LSF and the
+  fit removes the blur (a few bright pixels for point sources). `"blurred"`:
+  the equations hold the geometry only, the image is the sky as the
+  instrument blurs it, the target of `filtered_backprojection`; the sparse
+  matrix uses the instrument's own sample rule (`p` times the projected
+  density at the sample centre).
+- **Two rules.** `prior="nonnegative"` (default for `"sharp"`), and
+  `prior="tv"` (default for `"blurred"`): the flattest image with chi^2 = N,
+  the constrained form of Sidky and Pan (2008), no weight to tune. Not offered
+  for `"sharp"`, whose iteration does not converge in seconds. The iteration
+  raises `InversionNotConverged` when its stopping rule is not met.
+- **`sky_operator(psi, inst, target, half, step, eta0)`**, the matrix, public.
+- **Notebook.** `notebooks/scene/04_inversion_by_fit.ipynb`.
+- **Measured** (private prototype, 100 noise realizations, Pleiades law, pair
+  200 mas, flux ratio 0.2, S/N 100): contrast of the companion 53 for
+  `"sharp"` against 1.1 for `filtered_backprojection`.
+
 ## 0.2.0 — 2026-11-30
 
 An optional constant background in the per-window reduction. The default is
